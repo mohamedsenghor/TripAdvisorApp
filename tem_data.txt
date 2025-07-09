@@ -1,0 +1,14 @@
+{
+  "username": "admin",
+  "email": "admin@tripadvisor.com",
+  "password": "Trip@dvisor123",
+  "firstName": "Admin",
+  "lastName": "ADMIN",
+  "phoneNumber": "+221776754321",
+  "userRole": 3
+}
+
+{
+  "usernameOrEmail": "admin",
+  "password": "Trip@dvisor123"
+}
