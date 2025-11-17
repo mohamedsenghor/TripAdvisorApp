@@ -21,6 +21,30 @@ namespace TripAdvisorApp.Api.Controllers
         }
 
         /// <summary>
+        /// Verifies a user's email using a token sent by email.
+        /// </summary>
+        /// <param name="token">Verification token</param>
+        /// <returns>200 OK if verified, 400/404 otherwise</returns>
+        [HttpGet("verify")]
+        [AllowAnonymous]
+        public async Task<ActionResult> VerifyEmail([FromQuery] string token)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return BadRequest(new { message = "Token is required." });
+
+            try
+            {
+                var result = await _userService.VerifyEmailAsync(token);
+                if (!result) return NotFound(new { message = "Invalid or expired token." });
+                return Ok(new { message = "Email verified successfully." });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error verifying email token");
+                return StatusCode(500, new { message = "An error occurred while verifying email." });
+            }
+        }
+
+        /// <summary>
         /// Registers a new user (Guest or Host).
         /// </summary>
         /// <param name="createUserDto">User registration details.</param>
@@ -63,6 +87,29 @@ namespace TripAdvisorApp.Api.Controllers
                 _logger.LogCritical(ex, "An unexpected critical error occurred during user registration for {Username}.", createUserDto.Username);
                 _logger.LogError(ex, "Exception details: {Message}", ex.Message);
                 return StatusCode(500, new { message = "An unexpected error occurred during registration.", details = ex.Message });
+            }
+        }
+
+        /// <summary>
+        /// Resend email verification link to user email.
+        /// </summary>
+        /// <param name="request">Contains the user's email.</param>
+        [HttpPost("resend-verification")]
+        [AllowAnonymous]
+        public async Task<ActionResult> ResendVerification([FromBody] TripAdvisorApp.Application.DTOs.ResendVerificationRequestDto request)
+        {
+            if (string.IsNullOrWhiteSpace(request?.Email)) return BadRequest(new { message = "Email is required." });
+
+            try
+            {
+                var result = await _userService.ResendVerificationEmailAsync(request.Email);
+                if (!result) return NotFound(new { message = "Email not found or already verified." });
+                return Ok(new { message = "Verification email sent if the address exists." });
+            }
+            catch (System.Exception ex)
+            {
+                _logger.LogError(ex, "Error resending verification email");
+                return StatusCode(500, new { message = "An error occurred while resending verification email." });
             }
         }
 

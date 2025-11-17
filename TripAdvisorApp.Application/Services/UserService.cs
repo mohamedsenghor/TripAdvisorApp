@@ -19,12 +19,15 @@ namespace TripAdvisorApp.Application.Services
         private readonly IConfiguration _configuration;
         private readonly ILogger<UserService> _logger;
 
-        public UserService(IUnitOfWork unitOfWork, IMapper mapper, IConfiguration configuration, ILogger<UserService> logger)
+        private readonly IEmailQueue? _emailQueue;
+
+        public UserService(IUnitOfWork unitOfWork, IMapper mapper, IConfiguration configuration, ILogger<UserService> logger, IEmailQueue? emailQueue = null)
         {
             _unitOfWork = unitOfWork;
             _mapper = mapper;
             _configuration = configuration;
             _logger = logger;
+            _emailQueue = emailQueue;
         }
 
         public async Task<UserDto> RegisterUserAsync(CreateUserDto createUserDto)
@@ -83,8 +86,63 @@ namespace TripAdvisorApp.Application.Services
             await _unitOfWork.Users.AddAsync(user);
             await _unitOfWork.CompleteAsync();
 
+            // 6. Generate email verification token and send verification email (if email service available)
+            // Enqueue verification email for background delivery
+            try
+            {
+                if (_emailQueue != null)
+                {
+                    var token = Guid.NewGuid().ToString("N");
+                    user.EmailVerificationToken = token;
+                    user.EmailVerificationTokenExpiresAt = DateTime.UtcNow.AddHours(24);
+
+                    await _unitOfWork.Users.UpdateAsync(user);
+                    await _unitOfWork.CompleteAsync();
+
+                    var baseUrl = _configuration["App:VerificationBaseUrl"] ?? "https://localhost:5001";
+                    var verifyLink = $"{baseUrl.TrimEnd('/')}/api/users/verify?token={token}";
+                    var subject = "Verify your TripAdvisorApp account";
+                    var htmlBody = $"<p>Bonjour {user.FirstName},</p><p>Merci pour votre inscription. Cliquez sur le lien suivant pour vérifier votre adresse e-mail:</p><p><a href=\"{verifyLink}\">Vérifier mon email</a></p><p>Ce lien expirera dans 24 heures.</p>";
+
+                    var message = new TripAdvisorApp.Application.DTOs.EmailMessageDto
+                    {
+                        To = user.Email,
+                        Subject = subject,
+                        HtmlBody = htmlBody,
+                        From = _configuration["Smtp:From"] ?? null
+                    };
+
+                    await _emailQueue.EnqueueAsync(message);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to enqueue verification email to {Email}", user.Email);
+            }
+
             // 6. Map the created entity back to DTO for response
             return _mapper.Map<UserDto>(user);
+        }
+
+        public async Task<bool> VerifyEmailAsync(string token)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return false;
+
+            var user = await _unitOfWork.Users.GetByEmailVerificationTokenAsync(token);
+            if (user == null) return false;
+
+            if (user.EmailVerificationTokenExpiresAt == null || user.EmailVerificationTokenExpiresAt < DateTime.UtcNow)
+            {
+                return false; // token expired
+            }
+
+            user.EmailConfirmed = true;
+            user.EmailVerificationToken = null;
+            user.EmailVerificationTokenExpiresAt = null;
+
+            await _unitOfWork.Users.UpdateAsync(user);
+            await _unitOfWork.CompleteAsync();
+            return true;
         }
 
         public async Task<UserDto> RegisterAdminUserAsync(CreateAdminUserDto createAdminUserDto)
@@ -177,6 +235,13 @@ namespace TripAdvisorApp.Application.Services
                 return null;
             }
 
+            // Block login if email not confirmed
+            if (!user.EmailConfirmed)
+            {
+                _logger.LogWarning("Login attempt for unconfirmed email: {Email}", user.Email);
+                return null; // Controller will return Unauthorized
+            }
+
             // Authentication successful. Generate token (Phase 2)
             // For now, we'll return a dummy token.
             var userDto = _mapper.Map<UserDto>(user);
@@ -185,6 +250,50 @@ namespace TripAdvisorApp.Application.Services
                 User = userDto,
                 Token = GenerateJwtToken(user) // Implement JWT generation logic in GenerateJwtToken method
             };
+        }
+
+        public async Task<bool> ResendVerificationEmailAsync(string email)
+        {
+            if (string.IsNullOrWhiteSpace(email)) return false;
+
+            var user = await _unitOfWork.Users.GetByEmailAsync(email);
+            if (user == null) return false;
+            if (user.EmailConfirmed) return false; // nothing to do
+
+            // generate new token
+            var token = Guid.NewGuid().ToString("N");
+            user.EmailVerificationToken = token;
+            user.EmailVerificationTokenExpiresAt = DateTime.UtcNow.AddHours(24);
+
+            await _unitOfWork.Users.UpdateAsync(user);
+            await _unitOfWork.CompleteAsync();
+
+            if (_emailQueue != null)
+            {
+                try
+                {
+                    var baseUrl = _configuration["App:VerificationBaseUrl"] ?? "https://localhost:5001";
+                    var verifyLink = $"{baseUrl.TrimEnd('/')}/api/users/verify?token={token}";
+                    var subject = "Verify your TripAdvisorApp account";
+                    var htmlBody = $"<p>Bonjour {user.FirstName},</p><p>Veuillez vérifier votre adresse e-mail en cliquant sur ce lien:</p><p><a href=\"{verifyLink}\">Vérifier mon email</a></p>";
+
+                    var message = new TripAdvisorApp.Application.DTOs.EmailMessageDto
+                    {
+                        To = user.Email,
+                        Subject = subject,
+                        HtmlBody = htmlBody,
+                        From = _configuration["Smtp:From"] ?? null
+                    };
+
+                    await _emailQueue.EnqueueAsync(message);
+                }
+                catch (System.Exception ex)
+                {
+                    _logger.LogError(ex, "Failed to enqueue verification email to {Email}", user.Email);
+                }
+            }
+
+            return true;
         }
 
         public async Task<UserDto?> GetUserByIdAsync(int id)

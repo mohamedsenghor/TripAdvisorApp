@@ -9,9 +9,14 @@ using Serilog;
 // Using statements for your application layers
 using TripAdvisorApp.Application.MappingProfiles;
 using TripAdvisorApp.Application.Services;
+using Microsoft.Extensions.Caching.Distributed;
+using StackExchange.Redis;
 using TripAdvisorApp.Domain.Interfaces;
 using TripAdvisorApp.Infrastructure.Data;
 using TripAdvisorApp.Infrastructure.Repositories;
+using TripAdvisorApp.Infrastructure.Services;
+using TripAdvisorApp.Infrastructure.Options;
+using TripAdvisorApp.Application.Services;
 
 Log.Logger = new LoggerConfiguration()
         .ReadFrom.Configuration(new ConfigurationBuilder()
@@ -32,6 +37,19 @@ AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
 
 // Add services to the container.
 var services = builder.Services;
+
+// Configure CORS: allowed origins can be set in configuration under "Frontend:AllowedOrigins"
+var allowedOrigins = builder.Configuration.GetSection("Frontend:AllowedOrigins").Get<string[]>() ?? new[] { "http://localhost:3000" };
+services.AddCors(options =>
+{
+    options.AddPolicy("AllowFrontend", policy =>
+    {
+        policy.WithOrigins(allowedOrigins)
+              .AllowAnyHeader()
+              .AllowAnyMethod()
+              .AllowCredentials();
+    });
+});
 
 services.AddDbContext<ApplicationDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("TripAdvisorAppConnection")));
@@ -60,6 +78,35 @@ services.AddScoped<IBienService, BienService>();
 services.AddScoped<IAnnonceService, AnnonceService>();
 services.AddScoped<IMediumService, MediumService>();
 services.AddScoped<IReservationService, ReservationService>();
+
+// MinIO storage configuration and registration
+// NOTE: Install the Minio NuGet package in the Infrastructure project:
+// dotnet add TripAdvisorApp.Infrastructure/TripAdvisorApp.Infrastructure.csproj package Minio
+builder.Services.Configure<MinioOptions>(builder.Configuration.GetSection("Minio"));
+services.AddSingleton<IStorageService, MinioStorageService>();
+
+// SMTP (MailKit) email configuration and registration
+builder.Services.Configure<SmtpOptions>(builder.Configuration.GetSection("Smtp"));
+services.AddScoped<IEmailService, SmtpEmailService>();
+
+// RabbitMQ email queue publisher and background consumer
+builder.Services.Configure<TripAdvisorApp.Infrastructure.Options.RabbitMqOptions>(builder.Configuration.GetSection("RabbitMq"));
+services.AddSingleton<TripAdvisorApp.Application.Services.IEmailQueue, TripAdvisorApp.Infrastructure.Services.RabbitMqEmailQueue>();
+services.AddHostedService<TripAdvisorApp.Infrastructure.Services.BackgroundEmailConsumerRabbitMq>();
+
+// Redis cache configuration
+var redisConfig = builder.Configuration.GetSection("Redis")["Configuration"];
+if (!string.IsNullOrWhiteSpace(redisConfig))
+{
+    services.AddStackExchangeRedisCache(options =>
+    {
+        options.Configuration = redisConfig;
+        options.InstanceName = builder.Configuration.GetSection("Redis")["InstanceName"] ?? "TripAdvisorApp_";
+    });
+
+    // Register low-level ConnectionMultiplexer if other parts need it
+    services.AddSingleton<IConnectionMultiplexer>(sp => ConnectionMultiplexer.Connect(redisConfig));
+}
 
 // Add Controllers
 services.AddControllers();
@@ -91,6 +138,11 @@ services.AddAuthentication(options =>
 });
 
 services.AddAuthorization();
+services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = false; // Optional: enable compression over HTTPS
+    // You can also specify MimeTypes here if needed
+});
 
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 services.AddEndpointsApiExplorer();
@@ -125,6 +177,22 @@ services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path.Value;
+    // Exclude the main swagger JSON file and the Swagger UI assets path
+    if (path != null && (path.Contains("swagger.json") || path.StartsWith("/swagger")))
+    {
+        await next();
+        return;
+    }
+
+    await next();
+});
+
+// --- Place the UseResponseCompression AFTER the selective bypass middleware ---
+app.UseResponseCompression(); 
+
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
@@ -137,6 +205,9 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection(); // Keep this for security, but it's after dev page now
 
 app.UseRouting(); // Routing must be before MapControllers()
+
+// Enable CORS for frontend
+app.UseCors("AllowFrontend");
 
 // Authentication/Authorization
 app.UseAuthentication(); 

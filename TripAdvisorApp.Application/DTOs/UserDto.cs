@@ -16,6 +16,7 @@ namespace TripAdvisorApp.Application.DTOs
         public string LastName { get; set; } = string.Empty;
         public string? PhoneNumber { get; set; }
         public DateTime RegistrationDate { get; set; }
+        public bool EmailConfirmed { get; set; }
         public UserRole UserRole { get; set; }
     }
 }

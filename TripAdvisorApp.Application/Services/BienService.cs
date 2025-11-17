@@ -11,17 +11,21 @@ using TripAdvisorApp.Domain.Interfaces;
 
 namespace TripAdvisorApp.Application.Services
 {
+    // using StackExchange.Redis;
+
     public class BienService : IBienService
     {
         private readonly IUnitOfWork _unitOfWork;
         private readonly IMapper _mapper;
         private readonly IMediumService _mediumService; // Inject MediumService for media operations
+        private readonly Microsoft.Extensions.Caching.Distributed.IDistributedCache? _cache;
 
-        public BienService(IUnitOfWork unitOfWork, IMapper mapper, IMediumService mediumService)
+        public BienService(IUnitOfWork unitOfWork, IMapper mapper, IMediumService mediumService, Microsoft.Extensions.Caching.Distributed.IDistributedCache? cache = null)
         {
             _unitOfWork = unitOfWork;
             _mapper = mapper;
             _mediumService = mediumService;
+            _cache = cache;
         }
 
         public async Task<BienDto> CreateBienAsync(CreateBienDto createBienDto, int ownerUserId)
@@ -52,23 +56,97 @@ namespace TripAdvisorApp.Application.Services
 
         public async Task<BienDto?> GetBienByIdAsync(int bienId)
         {
+            var cacheKey = $"bien:{bienId}";
+            if (_cache != null)
+            {
+                var cachedBytes = await _cache.GetAsync(cacheKey);
+                if (cachedBytes != null && cachedBytes.Length > 0)
+                {
+                    try
+                    {
+                        var cachedString = System.Text.Encoding.UTF8.GetString(cachedBytes);
+                        if (!string.IsNullOrWhiteSpace(cachedString))
+                        {
+                            return System.Text.Json.JsonSerializer.Deserialize<BienDto>(cachedString);
+                        }
+                    }
+                    catch
+                    {
+                        // continue to DB
+                    }
+                }
+            }
+
             // Include related media for detailed view
             var bien = await _unitOfWork.Biens.GetByIdAsync(bienId);
             if (bien == null) return null;
 
-            // Manually load media if not eager loaded by default in repository (better to eager load in repo if always needed)
-            // For now, we rely on the navigation property if it's loaded by EF Core, or fetch separately if needed.
-            // If you need to include Media with the Bien, your BienRepository.GetByIdAsync would need to use .Include(b => b.Media)
-            // For simplicity in this generic GetById, we'll map what's available.
-            // A dedicated "GetBienDetailsAsync" might be better for eager loading.
+            var dto = _mapper.Map<BienDto>(bien);
 
-            return _mapper.Map<BienDto>(bien);
+            if (_cache != null)
+            {
+                var options = new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10)
+                };
+                try
+                {
+                    var serialized = System.Text.Json.JsonSerializer.Serialize(dto);
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(serialized);
+                    await _cache.SetAsync(cacheKey, bytes, options);
+                }
+                catch
+                {
+                    // ignore cache errors
+                }
+            }
+
+            return dto;
         }
 
         public async Task<IEnumerable<BienDto>> GetAllBiensAsync()
         {
+            var cacheKey = "biens:all";
+            if (_cache != null)
+            {
+                var cached = await _cache.GetAsync(cacheKey);
+                if (cached != null && cached.Length > 0)
+                {
+                    try
+                    {
+                        var s = System.Text.Encoding.UTF8.GetString(cached);
+                        var cachedDtos = System.Text.Json.JsonSerializer.Deserialize<IEnumerable<BienDto>>(s);
+                        if (cachedDtos != null) return cachedDtos;
+                    }
+                    catch
+                    {
+                        // ignore and continue
+                    }
+                }
+            }
+
             var biens = await _unitOfWork.Biens.GetAllAsync();
-            return _mapper.Map<IEnumerable<BienDto>>(biens);
+            var dtos = _mapper.Map<IEnumerable<BienDto>>(biens);
+
+            if (_cache != null)
+            {
+                try
+                {
+                    var serialized = System.Text.Json.JsonSerializer.Serialize(dtos);
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(serialized);
+                    var options = new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions
+                    {
+                        AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(60)
+                    };
+                    await _cache.SetAsync(cacheKey, bytes, options);
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+
+            return dtos;
         }
 
         public async Task UpdateBienAsync(UpdateBienDto updateBienDto, int ownerUserId)
@@ -90,6 +168,31 @@ namespace TripAdvisorApp.Application.Services
 
             await _unitOfWork.Biens.UpdateAsync(bien);
             await _unitOfWork.CompleteAsync();
+
+            // Invalidate caches related to this Bien
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (_cache != null)
+                    {
+                        await _cache.RemoveAsync($"bien:{bien.IdBien}");
+                        await _cache.RemoveAsync("biens:all");
+                    }
+
+                    // bump biens version to stale any search/list caches if used
+                    if (_cache != null)
+                    {
+                        var newVersion = Guid.NewGuid().ToString();
+                        var verBytes = System.Text.Encoding.UTF8.GetBytes(newVersion);
+                        await _cache.SetAsync("biens:version", verBytes, new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions());
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            });
         }
 
         public async Task DeleteBienAsync(int bienId, int ownerUserId)
@@ -120,6 +223,31 @@ namespace TripAdvisorApp.Application.Services
 
             await _unitOfWork.Biens.DeleteAsync(bienId);
             await _unitOfWork.CompleteAsync();
+
+            // Invalidate caches related to this Bien
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (_cache != null)
+                    {
+                        await _cache.RemoveAsync($"bien:{bienId}");
+                        await _cache.RemoveAsync("biens:all");
+                    }
+
+                    // bump biens version to stale any search/list caches if used
+                    if (_cache != null)
+                    {
+                        var newVersion = Guid.NewGuid().ToString();
+                        var verBytes = System.Text.Encoding.UTF8.GetBytes(newVersion);
+                        await _cache.SetAsync("biens:version", verBytes, new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions());
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            });
         }
 
         public async Task<MediumDto> AddMediaToBienAsync(CreateMediumDto createMediumDto, int bienId, int ownerUserId)
@@ -139,7 +267,20 @@ namespace TripAdvisorApp.Application.Services
                 throw new ArgumentException("Media's Bien ID must match the Bien ID in the route.");
             }
 
-            return await _mediumService.AddMediumAsync(createMediumDto, ownerUserId);
+            var result = await _mediumService.AddMediumAsync(createMediumDto, ownerUserId);
+
+            // Invalidate bien cache since media changed
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (_cache != null)
+                        await _cache.RemoveAsync($"bien:{bienId}");
+                }
+                catch { }
+            });
+
+            return result;
         }
 
         public async Task DeleteMediaFromBienAsync(int mediumId, int bienId, int ownerUserId)
@@ -157,6 +298,17 @@ namespace TripAdvisorApp.Application.Services
 
             // Delegate to MediumService, which will perform its own ownership check on the medium itself
             await _mediumService.DeleteMediumAsync(mediumId, ownerUserId);
+
+            // Invalidate bien cache since media changed
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (_cache != null)
+                        await _cache.RemoveAsync($"bien:{bienId}");
+                }
+                catch { }
+            });
         }
 
         public async Task<IEnumerable<MediumDto>> GetMediaForBienAsync(int bienId)

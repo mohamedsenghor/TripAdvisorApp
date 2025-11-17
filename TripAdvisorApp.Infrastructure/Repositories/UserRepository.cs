@@ -25,5 +25,11 @@ namespace TripAdvisorApp.Infrastructure.Repositories
         {
             return await _dbSet.AsNoTracking().FirstOrDefaultAsync(u => u.Email == email);
         }
+
+        public async Task<User?> GetByEmailVerificationTokenAsync(string token)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return null;
+            return await _dbSet.FirstOrDefaultAsync(u => u.EmailVerificationToken == token);
+        }
     }
 }

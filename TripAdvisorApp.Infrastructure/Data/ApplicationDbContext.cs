@@ -209,7 +209,7 @@ namespace TripAdvisorApp.Infrastructure.Data
                     IdBien = 1,
                     TypeMedium = MediumType.Image,
                     Extension = "jpg",
-                    Url = "https://placehold.co/600x400/000000/FFFFFF?text=Apartment+Image+1",
+                    ObjectName = "placehold-600x400-apartment-image-1.jpg",
                     Statut = MediumStatut.Active,
                     UploadDate = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc)
                 }

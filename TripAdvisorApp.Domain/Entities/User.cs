@@ -46,6 +46,13 @@ namespace TripAdvisorApp.Domain.Entities
         [Required]
         public DateTime RegistrationDate { get; set; } = DateTime.UtcNow; // Set default to UTC now
 
+        // Email verification
+        public bool EmailConfirmed { get; set; } = false;
+
+        public string? EmailVerificationToken { get; set; }
+
+        public DateTime? EmailVerificationTokenExpiresAt { get; set; }
+
         [Required(ErrorMessage = "User role is required.")]
         public UserRole UserRole { get; set; }
 

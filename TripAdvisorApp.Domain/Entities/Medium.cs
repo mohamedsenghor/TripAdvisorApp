@@ -25,10 +25,10 @@ namespace TripAdvisorApp.Domain.Entities
         [StringLength(10, ErrorMessage = "Extension cannot exceed 10 characters.")]
         public string Extension { get; set; } = string.Empty;
 
-        [Required(ErrorMessage = "URL is required.")]
-        [StringLength(500, ErrorMessage = "URL cannot exceed 500 characters.")]
-        [Url(ErrorMessage = "Invalid URL format.")] // Basic URL validation
-        public string Url { get; set; } = string.Empty;
+        // ObjectName is the storage key for the uploaded object in MinIO/S3
+        [Required(ErrorMessage = "ObjectName is required.")]
+        [StringLength(500, ErrorMessage = "ObjectName cannot exceed 500 characters.")]
+        public string ObjectName { get; set; } = string.Empty;
 
         [Required(ErrorMessage = "Medium status is required.")]
         public MediumStatut Statut { get; set; }

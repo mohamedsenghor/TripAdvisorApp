@@ -1,0 +1,82 @@
+@startuml
+title TripAdvisorApp - Diagramme de Contexte (stack réel)
+
+actor "Utilisateur (Web / Mobile)" as User
+actor "Administrateur" as Admin
+
+package "TripAdvisorApp (Backend)" {
+  [API REST (TripAdvisorApp.Api)] as Api
+  [Application Services (TripAdvisorApp.Application)] as App
+  [Domain Model (TripAdvisorApp.Domain)] as Domain
+  [Infrastructure (TripAdvisorApp.Infrastructure)] as Infra
+  [Background worker / consumers] as Worker
+}
+
+database "PostgreSQL (EF Core)" as Postgres
+cloud "MinIO (S3-compatible)" as Minio
+cloud "Redis (cache)" as Redis
+cloud "RabbitMQ (message broker)" as Rabbit
+cloud "MailHog / SMTP (dev)" as MailHog
+cloud "Twilio (SMS)" as Twilio
+rectangle "Serilog (file logs)" as Serilog
+
+User --> Api : Requêtes HTTP (GET/POST/PUT/DELETE)
+Admin --> Api : Requêtes admin
+
+' Layer interactions
+Api --> App : Appels aux services d'application
+App --> Domain : Logique métier / entités
+App --> Infra : Repositories / persistence
+Infra --> Postgres : Requêtes SQL (EF Core)
+
+' Media storage
+Api --> Minio : Upload / Download d'objets (presigned URLs)
+Infra --> Minio : Opérations S3 (stockage médias)
+
+' Caching
+Api --> Redis : registration & optional low-level access (API layer)
+App --> Redis : utilise `IDistributedCache` (cache-aside)
+
+' Messaging & Email
+Api --> Rabbit : Place des messages (email notifications)
+Worker --> Rabbit : Consomme les messages (background consumer)
+Worker --> MailHog : Envoie SMTP (MailKit) (dev)
+Worker --> Twilio : Envoie SMS (production / configurable)
+
+' Logging
+Api --> Serilog : logs application (file)
+Worker --> Serilog : logs background jobs
+
+' Auth
+Api --> Api : JWT validation (middleware)
+
+note right of Api
+  - JWT authentication (Token validation middleware)
+  - Registers Redis cache (StackExchange) for API-specific needs
+  - Uses DI to resolve Application services
+end note
+
+note left of App
+  - Business logic (AnnonceService, BienService,
+    ReservationService, UserService...)
+  - Uses `IDistributedCache` for caching (no direct StackExchange types)
+end note
+
+note right of Worker
+  - BackgroundEmailConsumerRabbitMq
+  - Processes email queue and sends via SMTP
+  - Performs async invalidation/events when needed
+end note
+
+legend
+  || Technologies de dev/prod ||
+  Postgres : base de données
+  Minio : stockage d'objets (dev/prod)
+  RabbitMQ : messaging (emails/notifications)
+  MailHog : SMTP dev (catch-all)
+  Redis : cache distribué (StackExchange + Microsoft.Extensions.Caching)
+  Serilog : logging to files
+  Twilio : SMS provider
+endlegend
+
+@enduml

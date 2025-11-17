@@ -185,6 +185,11 @@ namespace TripAdvisorApp.Infrastructure.Migrations
                     b.Property<int>("IdBien")
                         .HasColumnType("integer");
 
+                    b.Property<string>("ObjectName")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<int>("Statut")
                         .HasColumnType("integer");
 
@@ -195,11 +200,6 @@ namespace TripAdvisorApp.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("NOW()");
-
-                    b.Property<string>("Url")
-                        .IsRequired()
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
 
                     b.HasKey("IdMedium");
 
@@ -213,10 +213,10 @@ namespace TripAdvisorApp.Infrastructure.Migrations
                             IdMedium = 1,
                             Extension = "jpg",
                             IdBien = 1,
+                            ObjectName = "placehold-600x400-apartment-image-1.jpg",
                             Statut = 1,
                             TypeMedium = 1,
-                            UploadDate = new DateTime(2024, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc),
-                            Url = "https://placehold.co/600x400/000000/FFFFFF?text=Apartment+Image+1"
+                            UploadDate = new DateTime(2024, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc)
                         });
                 });
 
@@ -290,6 +290,15 @@ namespace TripAdvisorApp.Infrastructure.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<bool>("EmailConfirmed")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("EmailVerificationToken")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("EmailVerificationTokenExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("FirstName")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -342,6 +351,7 @@ namespace TripAdvisorApp.Infrastructure.Migrations
                         {
                             IdUser = 1,
                             Email = "host@example.com",
+                            EmailConfirmed = false,
                             FirstName = "Host",
                             LastName = "User",
                             PasswordHash = "hashedpasswordforhost",
@@ -355,6 +365,7 @@ namespace TripAdvisorApp.Infrastructure.Migrations
                         {
                             IdUser = 2,
                             Email = "guest@example.com",
+                            EmailConfirmed = false,
                             FirstName = "Guest",
                             LastName = "User",
                             PasswordHash = "hashedpasswordforguest",

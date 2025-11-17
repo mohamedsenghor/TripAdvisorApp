@@ -11,15 +11,18 @@ using TripAdvisorApp.Domain.Interfaces;
 
 namespace TripAdvisorApp.Application.Services
 {
+    // using StackExchange.Redis;
     public class AnnonceService : IAnnonceService
     {
         private readonly IUnitOfWork _unitOfWork;
         private readonly IMapper _mapper;
-
-        public AnnonceService(IUnitOfWork unitOfWork, IMapper mapper)
+        private readonly Microsoft.Extensions.Caching.Distributed.IDistributedCache? _cache;
+        
+        public AnnonceService(IUnitOfWork unitOfWork, IMapper mapper, Microsoft.Extensions.Caching.Distributed.IDistributedCache? cache = null)
         {
             _unitOfWork = unitOfWork;
             _mapper = mapper;
+            _cache = cache;
         }
 
         public async Task<AnnonceDto> CreateAnnonceAsync(CreateAnnonceDto createAnnonceDto, int hostUserId)
@@ -79,8 +82,51 @@ namespace TripAdvisorApp.Application.Services
 
         public async Task<AnnonceDto?> GetAnnonceByIdAsync(int annonceId)
         {
+            var cacheKey = $"annonce:{annonceId}";
+            if (_cache != null)
+            {
+                var cachedBytes = await _cache.GetAsync(cacheKey);
+                if (cachedBytes != null && cachedBytes.Length > 0)
+                {
+                    try
+                    {
+                        var cachedString = System.Text.Encoding.UTF8.GetString(cachedBytes);
+                        if (!string.IsNullOrWhiteSpace(cachedString))
+                        {
+                            return System.Text.Json.JsonSerializer.Deserialize<AnnonceDto>(cachedString);
+                        }
+                    }
+                    catch
+                    {
+                        // ignore deserialization errors and fall back to DB
+                    }
+                }
+            }
+
             var annonce = await _unitOfWork.Annonces.GetByIdAsync(annonceId);
-            return annonce == null ? null : _mapper.Map<AnnonceDto>(annonce);
+            if (annonce == null) return null;
+
+            var dto = _mapper.Map<AnnonceDto>(annonce);
+
+            if (_cache != null)
+            {
+                var options = new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5)
+                };
+                try
+                {
+                    var serialized = System.Text.Json.JsonSerializer.Serialize(dto);
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(serialized);
+                    await _cache.SetAsync(cacheKey, bytes, options);
+                }
+                catch
+                {
+                    // ignore cache set errors
+                }
+            }
+
+            return dto;
         }
 
         public async Task<IEnumerable<AnnonceDto>> SearchAnnoncesAsync(
@@ -93,15 +139,60 @@ namespace TripAdvisorApp.Application.Services
             decimal? maxPrice = null,
             BienType? bienType = null)
         {
-            // This is a complex search, so we'll query the Bien repository and filter.
-            // In a real-world scenario, you might have a dedicated search repository/service
-            // that leverages full-text search or specialized indexing.
+            // Build a cache key from the search parameters
+            var searchKeyObj = new
+            {
+                checkInDate,
+                checkOutDate,
+                region,
+                pays,
+                nbreGuests,
+                minPrice,
+                maxPrice,
+                bienType
+            };
 
-            var query = _unitOfWork.Annonces.GetAllAsync().Result.AsQueryable(); // Get all and then filter in memory for simplicity
-                                                                                 // For large datasets, this should be done at the database level using IQueryable and LINQ to Entities
-                                                                                 // _unitOfWork.Annonces.Query() method returning IQueryable<Annonce> would be ideal here.
+            // include search-version to make invalidation easier without key-pattern deletes
+            string version = "v1";
+            if (_cache != null)
+            {
+                try
+                {
+                    var verBytes = await _cache.GetAsync("annonces:search:version");
+                    if (verBytes != null && verBytes.Length > 0)
+                        version = System.Text.Encoding.UTF8.GetString(verBytes);
+                }
+                catch
+                {
+                    version = "v1";
+                }
+            }
 
-            // Filter by dates (check if listing is available for the requested period)
+            string searchKey = $"annonces:search:{version}:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(searchKeyObj))));
+
+            if (_cache != null)
+            {
+                var cached = await _cache.GetAsync(searchKey);
+                if (cached != null && cached.Length > 0)
+                {
+                    try
+                    {
+                        var s = System.Text.Encoding.UTF8.GetString(cached);
+                        var cachedDtos = System.Text.Json.JsonSerializer.Deserialize<IEnumerable<AnnonceDto>>(s);
+                        if (cachedDtos != null)
+                            return cachedDtos;
+                    }
+                    catch
+                    {
+                        // ignore and continue
+                    }
+                }
+            }
+
+            // This is a simple in-memory search using repositories. For production, push filters to DB.
+            var allAnnonces = await _unitOfWork.Annonces.GetAllAsync();
+            var query = allAnnonces.AsQueryable();
+
             if (checkInDate.HasValue)
             {
                 query = query.Where(a => a.DateDebutAnnonce <= checkInDate.Value);
@@ -111,86 +202,77 @@ namespace TripAdvisorApp.Application.Services
                 query = query.Where(a => a.DateFinAnnonce >= checkOutDate.Value);
             }
 
-            // Filter by active status
             query = query.Where(a => a.AnnonceStatut == AnnonceStatut.Active);
 
-            // Include Bien details for filtering by Bien properties
-            // This requires eager loading in the repository or a separate query.
-            // For now, let's assume we can filter on Bien properties after loading.
-            // A more efficient approach would be to include Bien in the initial query:
-            // var annoncesWithBien = await _unitOfWork.Annonces.Query().Include(a => a.Bien).ToListAsync();
-
-            // If we fetch all annonces and then filter, we need to ensure Bien is loaded or fetch it.
-            // For demonstration, let's assume Bien is loaded or we fetch it within the loop.
-            // A better way for performance is to modify IAnnonceRepository to have a Search method
-            // that returns IQueryable<Annonce> and allows Includes.
-
             var filteredAnnonces = new List<Annonce>();
-            foreach (var annonce in query.ToList()) // ToList() here executes the query up to this point
+            foreach (var annonce in query.ToList())
             {
-                var bien = await _unitOfWork.Biens.GetByIdAsync(annonce.IdBien); // This is N+1 problem, avoid in real app
+                var bien = await _unitOfWork.Biens.GetByIdAsync(annonce.IdBien);
                 if (bien == null) continue;
 
                 bool matches = true;
-
-                if (!string.IsNullOrWhiteSpace(region) && bien.Region?.ToLower() != region.ToLower()) matches = false;
-                if (!string.IsNullOrWhiteSpace(pays) && bien.Pays?.ToLower() != pays.ToLower()) matches = false;
+                if (!string.IsNullOrWhiteSpace(region) && !string.Equals(bien.Region, region, StringComparison.OrdinalIgnoreCase)) matches = false;
+                if (!string.IsNullOrWhiteSpace(pays) && !string.Equals(bien.Pays, pays, StringComparison.OrdinalIgnoreCase)) matches = false;
                 if (nbreGuests.HasValue && bien.MaxGuests < nbreGuests.Value) matches = false;
                 if (bienType.HasValue && bien.TypeBien != bienType.Value) matches = false;
-
-                // Price filtering applies to Annonce directly
                 if (minPrice.HasValue && annonce.DailyPrice < minPrice.Value) matches = false;
                 if (maxPrice.HasValue && annonce.DailyPrice > maxPrice.Value) matches = false;
 
                 if (matches)
                 {
-                    // Map the Annonce and its Bien to AnnonceDto
                     var annonceDto = _mapper.Map<AnnonceDto>(annonce);
-                    annonceDto.Bien = _mapper.Map<BienDto>(bien); // Manually map Bien for now
-                    filteredAnnonces.Add(_mapper.Map<Annonce>(annonceDto)); // Add back as entity to continue filtering if needed
+                    annonceDto.Bien = _mapper.Map<BienDto>(bien);
+                    filteredAnnonces.Add(annonce);
                 }
             }
 
-            return _mapper.Map<IEnumerable<AnnonceDto>>(filteredAnnonces);
+            var resultDtos = _mapper.Map<IEnumerable<AnnonceDto>>(filteredAnnonces);
+
+            if (_cache != null)
+            {
+                try
+                {
+                    var serialized = System.Text.Json.JsonSerializer.Serialize(resultDtos);
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(serialized);
+                    var options = new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions
+                    {
+                        AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30)
+                    };
+                    await _cache.SetAsync(searchKey, bytes, options);
+                }
+                catch
+                {
+                    // ignore cache set errors
+                }
+            }
+
+            return resultDtos;
         }
 
-
-        public async Task UpdateAnnonceAsync(UpdateAnnonceDto updateAnnonceDto, int hostUserId)
+        public async Task UpdateAnnonceAsync(DTOs.UpdateAnnonceDto updateAnnonceDto, int hostUserId)
         {
             var annonce = await _unitOfWork.Annonces.GetByIdAsync(updateAnnonceDto.IdAnnonce);
-            if (annonce == null)
-            {
-                throw new KeyNotFoundException($"Listing with ID {updateAnnonceDto.IdAnnonce} not found.");
-            }
+            if (annonce == null) throw new KeyNotFoundException($"Annonce {updateAnnonceDto.IdAnnonce} not found.");
 
-            // Ensure the authenticated user is the host of the listing
-            if (annonce.IdHostUser != hostUserId)
-            {
-                throw new UnauthorizedAccessException("You are not authorized to update this listing.");
-            }
-
-            // Ensure the property still belongs to the host (if IdBien is changed, which it shouldn't be)
+            // Ensure the property still belongs to the host
             var bien = await _unitOfWork.Biens.GetByIdAsync(annonce.IdBien);
             if (bien == null || bien.IdOwnerUser != hostUserId)
             {
                 throw new InvalidOperationException("Associated property not found or does not belong to you.");
             }
 
-            // Check for date validity
             if (updateAnnonceDto.DateDebutAnnonce >= updateAnnonceDto.DateFinAnnonce)
             {
                 throw new ArgumentException("Annonce end date must be after start date.");
             }
             if (updateAnnonceDto.DateDebutAnnonce < DateTime.Today.ToUniversalTime() && annonce.AnnonceStatut != AnnonceStatut.Expired)
             {
-                // Allow past dates only if the listing is already expired
                 throw new ArgumentException("Annonce start date cannot be in the past for active listings.");
             }
 
-            // Check for overlapping annonces (excluding the current annonce being updated)
             var existingAnnoncesForBien = await _unitOfWork.Annonces.GetAnnoncesByBienIdAsync(annonce.IdBien);
             bool hasOverlap = existingAnnoncesForBien.Any(a =>
-                a.IdAnnonce != annonce.IdAnnonce && // Exclude the current annonce
+                a.IdAnnonce != annonce.IdAnnonce &&
                 (updateAnnonceDto.DateDebutAnnonce < a.DateFinAnnonce && updateAnnonceDto.DateFinAnnonce > a.DateDebutAnnonce) &&
                 (a.AnnonceStatut == AnnonceStatut.Active || a.AnnonceStatut == AnnonceStatut.Draft)
             );
@@ -204,6 +286,26 @@ namespace TripAdvisorApp.Application.Services
 
             await _unitOfWork.Annonces.UpdateAsync(annonce);
             await _unitOfWork.CompleteAsync();
+
+            // Invalidate caches related to this annonce and bump search version
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (_cache != null)
+                    {
+                        await _cache.RemoveAsync($"annonce:{annonce.IdAnnonce}");
+                        await _cache.RemoveAsync("annonces:recent");
+                        var newVersion = Guid.NewGuid().ToString();
+                        var verBytes = System.Text.Encoding.UTF8.GetBytes(newVersion);
+                        await _cache.SetAsync("annonces:search:version", verBytes, new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions());
+                    }
+                }
+                catch
+                {
+                    // ignore cache invalidation errors
+                }
+            });
         }
 
         public async Task CancelAnnonceAsync(int annonceId, int hostUserId)
@@ -230,6 +332,30 @@ namespace TripAdvisorApp.Application.Services
             annonce.AnnonceStatut = AnnonceStatut.Canceled;
             await _unitOfWork.Annonces.UpdateAsync(annonce);
             await _unitOfWork.CompleteAsync();
+            // Invalidate caches related to this annonce and search results (fire-and-forget)
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (_cache != null)
+                    {
+                        await _cache.RemoveAsync($"annonce:{annonce.IdAnnonce}");
+                        await _cache.RemoveAsync("annonces:recent");
+                    }
+
+                    // bump search version so cached search entries become stale
+                    if (_cache != null)
+                    {
+                        var newVersion = Guid.NewGuid().ToString();
+                        var verBytes = System.Text.Encoding.UTF8.GetBytes(newVersion);
+                        await _cache.SetAsync("annonces:search:version", verBytes, new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions());
+                    }
+                }
+                catch
+                {
+                    // ignore cache invalidation errors
+                }
+            });
         }
     }
 }

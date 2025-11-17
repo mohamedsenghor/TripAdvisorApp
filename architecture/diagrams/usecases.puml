@@ -1,0 +1,63 @@
+@startuml usecases
+!theme plain
+left to right direction
+actor "Guest" as Guest
+actor "Registered User" as User
+actor "Admin" as Admin
+
+rectangle "TripAdvisorApp API" as API {
+  usecase UC1 as "Consulter Biens"
+  usecase UC2 as "Consulter Annonces"
+  usecase UC3 as "S'authentifier"
+  usecase UC4 as "Créer / Mettre à jour Annonce"
+  usecase UC5 as "Gérer Bien"
+  usecase UC6 as "Uploader Média"
+  usecase UC7 as "Faire Réservation"
+  usecase UC8 as "Gérer Utilisateurs (Admin)"
+}
+
+Guest --> UC1
+Guest --> UC2
+Guest --> UC3
+
+User --> UC1
+User --> UC2
+User --> UC6
+User --> UC7
+User --> UC3
+
+Admin --> UC3
+Admin --> UC4
+Admin --> UC5
+Admin --> UC8
+Admin --> UC6
+
+' --- Infrastructure & side services (reflecte l'architecture effective)
+rectangle "Postgres\n(Primary DB)" as PG
+rectangle "MinIO\n(Object storage)" as MINIO
+rectangle "Redis\n(Cache)" as REDIS
+rectangle "RabbitMQ\n(Message broker)" as RABBIT
+rectangle "MailHog / SMTP\n(Dev Email)" as MAILHOG
+rectangle "Twilio\n(SMS)" as TWILIO
+rectangle "Background Workers\n(Consumers)" as WORKER
+rectangle "Serilog\n(File logs)" as SERILOG
+
+API --> PG : "read / write"
+API --> MINIO : "upload / download media"
+API --> REDIS : "cache read / write"
+API --> RABBIT : "publish events (notifications, emails, tasks)"
+API --> SERILOG : "logs"
+
+RABBIT --> WORKER : "deliver jobs"
+WORKER --> MAILHOG : "send emails (SMTP)"
+WORKER --> TWILIO : "send SMS"
+WORKER --> SERILOG : "logs"
+WORKER --> PG : "process / update data"
+WORKER --> MINIO : "read media"
+
+note right of RABBIT
+  Exemples : envoi d'email, tâches asynchrones,
+  génération de vignettes, notifications
+end note
+
+@enduml

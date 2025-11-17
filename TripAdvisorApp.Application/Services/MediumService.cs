@@ -15,11 +15,13 @@ namespace TripAdvisorApp.Application.Services
     {
         private readonly IUnitOfWork _unitOfWork;
         private readonly IMapper _mapper;
+        private readonly IStorageService _storage;
 
-        public MediumService(IUnitOfWork unitOfWork, IMapper mapper)
+        public MediumService(IUnitOfWork unitOfWork, IMapper mapper, IStorageService storage)
         {
             _unitOfWork = unitOfWork;
             _mapper = mapper;
+            _storage = storage;
         }
 
         public async Task<IEnumerable<MediumDto>> GetMediaForBienAsync(int bienId)
@@ -58,6 +60,35 @@ namespace TripAdvisorApp.Application.Services
 
             // 5. Map the created entity back to DTO for response
             return _mapper.Map<MediumDto>(medium);
+        }
+
+        public async Task<UploadUrlResponseDto> GeneratePresignedUploadUrlAsync(CreateUploadRequestDto request, int hostUserId)
+        {
+            // Validate Bien ownership
+            var bien = await _unitOfWork.Biens.GetByIdAsync(request.IdBien);
+            if (bien == null)
+            {
+                throw new KeyNotFoundException($"Property with ID {request.IdBien} not found.");
+            }
+            if (bien.IdOwnerUser != hostUserId)
+            {
+                throw new UnauthorizedAccessException("You are not authorized to upload media for this property.");
+            }
+
+            // Generate objectName including extension
+            var ext = request.Extension?.TrimStart('.') ?? string.Empty;
+            var objectName = $"{Guid.NewGuid()}.{ext}";
+
+            // Presigned PUT URL (short expiry)
+            var expires = TimeSpan.FromMinutes(15);
+            var putUrl = await _storage.GetPresignedPutUrlAsync(objectName, expires, request.ContentType);
+
+            return new UploadUrlResponseDto
+            {
+                ObjectName = objectName,
+                Url = putUrl.ToString(),
+                ExpiresInSeconds = (int)expires.TotalSeconds
+            };
         }
 
         public async Task DeleteMediumAsync(int mediumId, int hostUserId)

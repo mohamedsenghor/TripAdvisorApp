@@ -11,5 +11,6 @@ namespace TripAdvisorApp.Domain.Interfaces
     {
         Task<User?> GetByUsernameAsync(string username);
         Task<User?> GetByEmailAsync(string email);
+        Task<User?> GetByEmailVerificationTokenAsync(string token);
     }
 }

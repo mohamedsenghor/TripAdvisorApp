@@ -12,10 +12,12 @@ namespace TripAdvisorApp.Api.Controllers
     public class MediaController : ControllerBase
     {
         private readonly IMediumService _mediumService;
+        private readonly TripAdvisorApp.Application.Services.IStorageService _storage;
 
-        public MediaController(IMediumService mediumService)
+        public MediaController(IMediumService mediumService, TripAdvisorApp.Application.Services.IStorageService storage)
         {
             _mediumService = mediumService;
+            _storage = storage;
         }
 
         /// <summary>
@@ -33,15 +35,27 @@ namespace TripAdvisorApp.Api.Controllers
         {
             try
             {
-                var media = await _mediumService.GetMediaForBienAsync(bienId);
+                var media = (await _mediumService.GetMediaForBienAsync(bienId)).ToList();
                 if (media == null || !media.Any())
                 {
-                    // You might want to explicitly check if the Bien exists here
-                    // If the Bien doesn't exist, this should probably be a 404.
-                    // If the Bien exists but has no media, an empty list is fine.
-                    // For now, if the service returns null/empty, we return an empty list.
                     return Ok(new List<MediumDto>());
                 }
+
+                // Generate presigned GET URLs for each media item (1 hour expiry)
+                for (int i = 0; i < media.Count; i++)
+                {
+                    var m = media[i];
+                    try
+                    {
+                        var uri = await _storage.GetPresignedUrlAsync(m.ObjectName, TimeSpan.FromHours(1));
+                        m.PresignedUrl = uri.ToString();
+                    }
+                    catch
+                    {
+                        // ignore per-item errors
+                    }
+                }
+
                 return Ok(media);
             }
             catch (Exception ex)
@@ -100,6 +114,45 @@ namespace TripAdvisorApp.Api.Controllers
             catch (Exception ex)
             {
                 return StatusCode(500, new { message = "An unexpected error occurred while adding media.", details = ex.Message });
+            }
+        }
+
+        /// <summary>
+        /// Generates a presigned PUT URL for direct upload to MinIO. Caller must be the Host owner of the Bien.
+        /// Client should upload the file directly to the returned URL and then call AddMedium with the returned ObjectName.
+        /// </summary>
+        [HttpPost("presigned-upload")]
+        [Authorize(Roles = "Host,Admin")]
+        [ProducesResponseType(typeof(UploadUrlResponseDto), 200)]
+        [ProducesResponseType(400)]
+        [ProducesResponseType(401)]
+        [ProducesResponseType(403)]
+        public async Task<ActionResult<UploadUrlResponseDto>> GeneratePresignedUpload([FromBody] CreateUploadRequestDto request)
+        {
+            if (!ModelState.IsValid) return BadRequest(ModelState);
+
+            var hostUserIdClaim = User.FindFirst(ClaimTypes.NameIdentifier);
+            if (hostUserIdClaim == null || !int.TryParse(hostUserIdClaim.Value, out int hostUserId))
+            {
+                return Unauthorized("User ID not found in token.");
+            }
+
+            try
+            {
+                var result = await _mediumService.GeneratePresignedUploadUrlAsync(request, hostUserId);
+                return Ok(result);
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { message = ex.Message });
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return Forbid(ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = "An unexpected error occurred while generating upload URL.", details = ex.Message });
             }
         }
 

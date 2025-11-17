@@ -32,5 +32,9 @@ namespace TripAdvisorApp.Application.Services
 
         // Additional utility methods for authorization checks (optional, can be done via claims)
         Task<bool> IsUserInRoleAsync(int userId, UserRole role);
+
+        // Email verification
+        Task<bool> VerifyEmailAsync(string token);
+        Task<bool> ResendVerificationEmailAsync(string email);
     }
 }

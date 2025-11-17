@@ -1,0 +1,76 @@
+@startuml
+skinparam componentStyle rectangle
+left to right direction
+
+actor "Utilisateur
+(Navigateur)" as User
+rectangle "Application Cliente
+(Web SPA)" as Client
+node "Reverse Proxy / LB
+@startuml ContextDiagram
+skinparam componentStyle rectangle
+left to right direction
+
+actor "Utilisateur\n(Navigateur)" as User
+rectangle "Application Cliente\n(React.js)" as Client
+node "Reverse Proxy / LB\n(Nginx)" as Proxy
+
+component "Point d'entrée / API\nTripAdvisorApp.Api (ASP.NET)" as API
+component "Services Applicatifs\n(TripAdvisorApp.Application)" as AppService
+component "Domain / Business Logic\n(TripAdvisorApp.Domain)" as Domain
+
+database "PostgreSQL\n(application DB)" as Postgres
+component "Stockage d'objets\nMinIO (S3 compatible)" as Minio
+
+component "Broker Messaging\nRabbitMQ (AMQP)" as Rabbit
+component "Workers / Consumers\n(HostedService)" as Workers
+
+component "Cache\nRedis (in-memory, distributed)" as Redis
+
+component "SMTP Server\n(Mailhog)" as SMTP
+component "SMS Provider\n(Twilio)" as SMS
+
+node "Logs\n(Serilog -> fichiers)" as Logs
+
+User --> Client : Utilise UI (HTTP/HTTPS)
+Client --> Proxy : HTTPS (REST/JSON)
+Proxy --> API : HTTPS (REST/JSON)
+
+API --> AppService : App calls / DI
+AppService --> Domain : Business rules
+Domain --> Postgres : SQL (EF Core)
+AppService --> Rabbit : AMQP publish (email, notifications)
+AppService --> Minio : S3 API (presigned URL generation)
+API --> Minio : Génère presigned PUT/GET URLs
+Client --> Minio : Upload direct via presigned PUT (HTTPS)
+
+API --> Redis : Cache read / write (GET/SET)
+AppService --> Redis : Cache business data (listings, search results)
+Workers --> Redis : Short-lived locks / counters
+
+Rabbit <---> Workers : AMQP consume (email jobs, retries)
+Workers --> SMTP : SMTP (MailKit) sends email
+Workers --> SMS : HTTPS API (Twilio) envoie SMS
+Workers --> Postgres : Update job status, logs
+
+API --> Postgres : Read/Write domain data
+API --> SMTP : (optionnel, sync sends — but use RabbitMQ preferred)
+
+CICD --> API : Build & deploy images
+CICD --> Minio : Deployment orchestration
+CICD --> Rabbit : Deployment orchestration
+CICD --> Postgres : Deployment orchestration
+API --> Logs : Logs applicatifs (Serilog -> fichiers)
+Workers --> Logs : Logs jobs/background (Serilog -> fichiers)
+
+' Security and tokens
+API --> Client : JWT (Bearer) issuance on login
+Client --> API : Bearer token in Authorization
+API --> Postgres : Validate user, roles
+
+' Failure handling
+Rabbit --> Rabbit : Dead-letter exchanges (DLX)
+Workers --> Rabbit : Requeue / Retry logic
+
+@enduml
+Workers --> Rabbit : Requeue / Retry logic
